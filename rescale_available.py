@@ -2,8 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Пропорционально пересчитывает $AVAILABLE в script.ini файлов игры Soviet Republic.
-Работает аналогично PowerShell-скрипту: рекурсивно ищет script.ini, делает линейную
-интерполяцию годов, при повторных запусках опирается на комментарий ORIGINAL_AVAILABLE.
+Также обрабатывает research.ini: масштабирует $YEAR и умножает $COST на RESEARCH_COST_KOF
 """
 
 import argparse
@@ -15,23 +14,28 @@ from typing import List, Tuple, Optional, Dict, Any
 
 FOREVER_YEAR = 3000
 
+# Паттерны для поиска в файлах
 AVAILABLE_PATTERN = re.compile(r'^\$AVAILABLE\s+(\d+)\s+(\d+)\s*$')
 ORIGINAL_PATTERN = re.compile(r'^;\s*ORIGINAL_AVAILABLE\s+(\d+)\s+(\d+)\s*$')
-
+YEAR_PATTERN = re.compile(r'^\$YEAR\s+(\d+)\s*$')
+ORIGINAL_YEAR_PATTERN = re.compile(r'^;\s*ORIGINAL_YEAR\s+(\d+)\s*$')
+COST_PATTERN = re.compile(r'^\$COST\s+(\d+)\s*$')
+ORIGINAL_COST_PATTERN = re.compile(r'^;\s*ORIGINAL_COST\s+(\d+)\s*$')
+MEDIA_FOLDER = "media_soviet"
 
 def read_config(path: Path) -> Dict[str, Any]:
-    """Читает timeline.config.ini в виде простого KEY=VALUE (игнорируя комментарии)."""
     defaults = {
         "GAME_PATH": "",
         "MODS_PATH": "",
-        "OLD_START": 1960,
+        "OLD_START": 1900,
         "OLD_END": 2000,
         "NEW_START": 1800,
         "NEW_END": 2000,
         "KEEP_FOREVER_END": True,
         "MIN_DURATION_YEARS": 1,
+        "RESEARCH_COST_KOF": 1.0
     }
-
+    
     if not path.exists():
         raise FileNotFoundError(f"Config not found: {path}")
 
@@ -63,7 +67,9 @@ def read_config(path: Path) -> Dict[str, Any]:
                 defaults["KEEP_FOREVER_END"] = val_lower in ("1", "true", "yes", "on")
             elif key == "MIN_DURATION_YEARS":
                 defaults["MIN_DURATION_YEARS"] = int(value)
-
+            elif key == "RESEARCH_COST_KOF":  # Добавляем обработку нового параметра
+                defaults["RESEARCH_COST_KOF"] = float(value)
+                
     return defaults
 
 
@@ -188,8 +194,114 @@ def update_script_ini(
     return changes
 
 
+def update_research_ini(
+    file_path: Path,
+    settings: Dict[str, Any],
+    preview: bool = False,
+    skip_backup: bool = False,
+) -> List[Dict[str, Any]]:
+    lines = file_path.read_text(encoding="utf-8").splitlines()
+    changes = []
+    file_changed = False
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+
+        if ORIGINAL_YEAR_PATTERN.match(line) or ORIGINAL_COST_PATTERN.match(line):
+            i += 1
+            continue
+
+        m_year = YEAR_PATTERN.match(line)
+        if m_year:
+            current_year = int(m_year.group(1))
+            base_year = current_year
+            if i > 0:
+                m_prev = ORIGINAL_YEAR_PATTERN.match(lines[i - 1])
+                if m_prev:
+                    base_year = int(m_prev.group(1))
+
+            new_year = convert_year(
+                base_year,
+                settings["OLD_START"],
+                settings["OLD_END"],
+                settings["NEW_START"],
+                settings["NEW_END"],
+            )
+
+            if current_year != new_year:
+                new_line = f"$YEAR {new_year}"
+                changes.append({
+                    "file": str(file_path),
+                    "line": i + 1,
+                    "old_value": f"$YEAR {current_year}",
+                    "new_value": new_line,
+                })
+
+                if i == 0 or not ORIGINAL_YEAR_PATTERN.match(lines[i - 1]):
+                    lines.insert(i, f"; ORIGINAL_YEAR {base_year}")
+                    i += 1
+
+                lines[i] = new_line
+                file_changed = True
+
+            i += 1
+            continue
+
+        m_cost = COST_PATTERN.match(line)
+        if m_cost:
+            current_cost = int(m_cost.group(1))
+            base_cost = current_cost
+            if i > 0:
+                m_prev = ORIGINAL_COST_PATTERN.match(lines[i - 1])
+                if m_prev:
+                    base_cost = int(m_prev.group(1))
+
+            new_cost = int(round(base_cost * settings["RESEARCH_COST_KOF"]))
+
+            if current_cost != new_cost:
+                new_line = f"$COST {new_cost}"
+                changes.append({
+                    "file": str(file_path),
+                    "line": i + 1,
+                    "old_value": f"$COST {current_cost}",
+                    "new_value": new_line,
+                })
+
+                if i == 0 or not ORIGINAL_COST_PATTERN.match(lines[i - 1]):
+                    lines.insert(i, f"; ORIGINAL_COST {base_cost}")
+                    i += 1
+
+                lines[i] = new_line
+                file_changed = True
+
+            i += 1
+            continue
+
+        i += 1
+
+    if not file_changed:
+        return changes
+
+    if preview:
+        return changes
+
+    if not skip_backup:
+        backup_path = file_path.with_suffix(".ini.bak")
+        if not backup_path.exists():
+            try:
+                backup_path.write_text(file_path.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception as e:
+                print(f"Warning: failed to create backup for {file_path}: {e}", file=sys.stderr)
+
+    file_path.write_text("\n".join(lines), encoding="utf-8")
+    return changes
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Rescale $AVAILABLE in Soviet Republic script.ini files.")
+    parser = argparse.ArgumentParser(
+        description="Rescale $AVAILABLE in Soviet Republic script.ini files and process research.ini."
+    )
     parser.add_argument("--config", type=Path, default="timeline.config.ini", help="Path to timeline.config.ini")
     parser.add_argument("--game-path", type=Path, help="Override GAME_PATH from config")
     parser.add_argument("--mods-path", type=Path, help="Override MODS_PATH from config")
@@ -220,10 +332,17 @@ def main():
     if args.game_path:
         config["GAME_PATH"] = str(args.game_path)
 
-    game_path = Path(config["GAME_PATH"])
-    if not game_path.exists():
-        print(f"Game path not found: {game_path}", file=sys.stderr)
+    game_root_path = Path(config["GAME_PATH"])
+    if not game_root_path.exists():
+        print(f"Game path not found: {game_root_path}", file=sys.stderr)
         sys.exit(1)
+
+    media_path = game_root_path / MEDIA_FOLDER
+    if not media_path.exists():
+        print(f"{MEDIA_FOLDER} path not found: {media_path}", file=sys.stderr)
+        sys.exit(1)
+
+    research_path = media_path / "research" / "research.ini"
 
     mods_path = Path(config["MODS_PATH"])
     if not mods_path.exists():
@@ -241,22 +360,24 @@ def main():
         sys.exit(1)
 
     print()
-    print("Soviet Republic - Rescale $AVAILABLE")
-    print(f"Game path : {game_path}")
+    print("Soviet Republic - Rescale $AVAILABLE and research.ini")
+    print(f"Game path : {game_root_path}")
+    print(f"Media path: {media_path}")
     print(f"Mods path : {mods_path}")
     print(f"Old range : {config['OLD_START']} - {config['OLD_END']}  (span {old_span} years)")
     print(f"New range : {config['NEW_START']} - {config['NEW_END']}  (span {new_span} years)")
     print(f"Forever   : keep end={FOREVER_YEAR} when KEEP_FOREVER_END={config['KEEP_FOREVER_END']}")
+    print(f"Research  : cost multiplier RESEARCH_COST_KOF={config['RESEARCH_COST_KOF']}")
     print(f"Mode      : {'PREVIEW (no files changed)' if args.what_if else 'APPLY'}")
     print()
 
-    print(f"Scanning recursively for script.ini in: {game_path} ...")
-    script_files = list(game_path.rglob("script.ini"))
+    print(f"Scanning recursively for script.ini in: {media_path} ...")
+    script_files = list(media_path.rglob("script.ini"))
     mods_files = list(mods_path.rglob("script.ini"))
     script_files.extend(mods_files)
 
-    if not script_files:
-        print(f"No script.ini files found in {game_path} or {mods_path}.")
+    if not script_files and not research_path.exists():
+        print(f"No script.ini files found in {media_path} or {mods_path}, and research.ini not found.")
         sys.exit(0)
 
     print(f"Found {len(script_files)} file(s). Processing...")
@@ -264,7 +385,11 @@ def main():
 
     if args.restore:
         print("Restoring files from backups...")
-        for file in script_files:
+        restore_files = list(script_files)
+        if research_path.exists():
+            restore_files.append(research_path)
+
+        for file in restore_files:
             backup_path = file.with_suffix(".ini.bak")
             if backup_path.exists():
                 try:
@@ -282,6 +407,26 @@ def main():
     changed_files = 0
     skipped_files = 0
 
+    if research_path.exists():
+        print(f"Processing research.ini: {research_path}")
+        try:
+            research_changes = update_research_ini(
+                research_path,
+                config,
+                preview=args.what_if,
+                skip_backup=args.no_backup,
+            )
+            if research_changes:
+                changed_files += 1
+                all_changes.extend(research_changes)
+            else:
+                print("No changes needed in research.ini")
+        except Exception as e:
+            print(f"Error processing {research_path}: {e}", file=sys.stderr)
+    else:
+        print(f"research.ini not found: {research_path}", file=sys.stderr)
+
+    # Обработка script.ini файлов
     for file in script_files:
         try:
             changes = update_script_ini(
@@ -299,15 +444,15 @@ def main():
             print(f"Error processing file {file}: {e}", file=sys.stderr)
 
     if not all_changes:
-        print("No $AVAILABLE lines needed changes.")
+        print("No changes were needed.")
         if skipped_files > 0:
-            print(f"({skipped_files} files were checked and found already up-to-date)")
+            print(f"({skipped_files} script.ini files were checked and found already up-to-date)")
         sys.exit(0)
 
     print(f"Changes: {len(all_changes)} line(s) in {changed_files} file(s)")
     print()
 
-    base_len = len(str(game_path))
+    base_len = len(str(media_path))
     for ch in all_changes:
         rel = ch["file"][base_len:].lstrip("\\/")
         print(f"{rel}:{ch['line']}")
