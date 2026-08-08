@@ -73,6 +73,41 @@ def read_config(path: Path) -> Dict[str, Any]:
     return defaults
 
 
+def write_config(path: Path, config: Dict[str, Any]) -> None:
+    keep = "true" if config["KEEP_FOREVER_END"] else "false"
+    content = f"""; Path to the game root folder
+GAME_PATH={config["GAME_PATH"]}
+; Path to the mods folder
+MODS_PATH={config["MODS_PATH"]}
+
+; Original "reference" game range, which the $AVAILABLE values in script.ini are based on
+OLD_START={config["OLD_START"]}
+OLD_END={config["OLD_END"]}
+
+; New game range — dates will be stretched/compressed proportionally
+NEW_START={config["NEW_START"]}
+NEW_END={config["NEW_END"]}
+
+; Research cost multiplier
+RESEARCH_COST_KOF={config["RESEARCH_COST_KOF"]}
+
+; End year 3000 in the game means "available without a year limit"
+; true = recalculate only the start, keep the end as 3000
+; false = recalculate both start and end (3000 will become NEW_END)
+KEEP_FOREVER_END={keep}
+
+; Minimum duration of the availability window after recalculation (in years), 0 = no limit
+MIN_DURATION_YEARS={config["MIN_DURATION_YEARS"]}
+"""
+    path.write_text(content, encoding="utf-8")
+
+
+def get_app_base_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent
+
+
 def convert_year(year: int, old_start: int, old_end: int, new_start: int, new_end: int) -> int:
     old_span = old_end - old_start
     if old_span == 0:
@@ -306,18 +341,12 @@ def main():
     parser.add_argument("--game-path", type=Path, help="Override GAME_PATH from config")
     parser.add_argument("--mods-path", type=Path, help="Override MODS_PATH from config")
     parser.add_argument("--what-if", action="store_true", help="Preview only, do not modify files")
+    parser.add_argument("--apply", action="store_true", help="Apply changes to game files (default CLI mode when not using GUI)")
     parser.add_argument("--no-backup", action="store_true", help="Do not create .bak backups")
     parser.add_argument("--restore", action="store_true", help="Restore files from .bak backups")
     args = parser.parse_args()
 
-    if getattr(sys, 'frozen', False):
-        # Path to the folder where the EXE is temporarily unpacked
-        base_path = Path(sys.executable).parent
-    else:
-        # Обычный запуск через Python
-        base_path = Path(__file__).resolve().parent
-
-    script_dir = base_path
+    script_dir = get_app_base_path()
     if args.config.is_absolute():
         config_path = args.config
     else:
@@ -461,10 +490,15 @@ def main():
 
     print()
     if args.what_if:
-        print("Preview only. Run without --what-if to apply changes.")
+        print("Preview only. Run with --apply to apply changes.")
     else:
         print("Done. Backups created where necessary.")
         print("Note: Steam updates may overwrite game files. Keep your backups.")
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        from rescale_ui import run_gui
+
+        run_gui()
+    else:
+        main()
