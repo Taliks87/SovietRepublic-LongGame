@@ -52,7 +52,7 @@ This is the main way to configure and run Long Game.
 
 1. **Start the UI:**
 
-   * **Python:** run `py_ui_run.bat`, or execute `python rescale_available.py` with no command-line arguments;
+   * **Python:** If you have python on your PC, run `py_ui_run.bat`, or execute `python rescale_available.py` with no command-line arguments;
 
    * **Or built executable:** run `rescale_available.exe` with no arguments (double-click the exe in the mod folder).
 
@@ -202,7 +202,7 @@ The script is written in Python. To inspect or change behavior, open `rescale_av
 
 1. **Запустите UI:**
 
-   * **Python:** файл `py_ui_run.bat` или `python rescale_available.py` без параметров командной строки;
+   * **Python:** Если у вас установлени Python на компьюторе, то запустите файл `py_ui_run.bat` или `python rescale_available.py` без параметров командной строки;
 
    * **Или собранный exe:** `rescale_available.exe` без аргументов (двойной щелчок по exe в папке мода).
 
